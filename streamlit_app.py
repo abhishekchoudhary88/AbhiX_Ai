@@ -3,7 +3,13 @@ import io
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+try:
+    from zoneinfo import ZoneInfo
+    IST_TZ = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
 import requests
 import streamlit as st
@@ -219,18 +225,42 @@ def get_secret_or_env(provider_id):
 def list_live_gemini_models(api_key):
     if not api_key:
         return PROVIDERS["gemini"]["models"]
+    excluded = (
+        "banana",
+        "image",
+        "imagen",
+        "veo",
+        "tts",
+        "audio",
+        "embedding",
+        "aqa",
+        "robotics",
+        "computer-use",
+        "lyria",
+        "deep-research",
+        "live",
+        "tuning",
+    )
     try:
         client = genai.Client(api_key=api_key)
         found = []
+        seen = set()
         for m in client.models.list():
-            sid = (getattr(m, "name", "") or "").replace("models/", "")
+            sid = (getattr(m, "name", "") or "").replace("models/", "").strip()
+            disp = (getattr(m, "display_name", "") or sid).strip()
             actions = getattr(m, "supported_actions", None) or []
-            if "gemini" not in sid.lower():
+            low = sid.lower()
+            if "gemini" not in low:
                 continue
-            if any(x in sid.lower() for x in ("embedding", "imagen", "veo", "tts", "aqa", "robotics", "computer-use")):
+            if any(x in low or x in disp.lower() for x in excluded):
+                continue
+            if low.endswith(("-latest", "-001", "-002", "-exp")):
                 continue
             if actions and "generateContent" not in actions:
                 continue
+            if low in seen:
+                continue
+            seen.add(low)
             found.append(sid)
 
         def sort_key(mid):
@@ -244,7 +274,7 @@ def list_live_gemini_models(api_key):
             return (3, low)
 
         found.sort(key=sort_key)
-        return found[:12] if found else PROVIDERS["gemini"]["models"]
+        return found[:8] if found else PROVIDERS["gemini"]["models"]
     except Exception:
         return PROVIDERS["gemini"]["models"]
 
@@ -306,7 +336,7 @@ def build_pdf_bytes(text, title="AbhiX AI — Report"):
     c.setFont("Helvetica-Bold", 15)
     c.drawString(margin, height - margin, title[:80])
     c.setFont("Helvetica", 9)
-    c.drawString(margin, height - margin - 16, f"Generated on {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+    c.drawString(margin, height - margin - 16, f"Generated on {datetime.now(IST_TZ).strftime('%Y-%m-%d %I:%M %p IST')}")
     c.line(margin, height - margin - 24, width - margin, height - margin - 24)
     y = height - margin - 48
     c.setFont("Helvetica", 10.5)
@@ -427,15 +457,8 @@ with st.sidebar:
     )
     provider_cfg = PROVIDERS[provider_id]
 
-    env_key = get_secret_or_env(provider_id)
-    user_key = st.text_input(
-        f"{provider_cfg['name']} API Key",
-        value=env_key,
-        type="password",
-        placeholder=provider_cfg["placeholder"],
-        help=f"Get key from {provider_cfg['key_url']}",
-    )
-    active_key = (user_key or env_key).strip()
+    active_key = get_secret_or_env(provider_id)
+    st.caption(f"Status: **{'Available' if active_key else 'Not configured'}**")
 
     if provider_id == "gemini" and active_key:
         model_options = list_live_gemini_models(active_key)
@@ -467,9 +490,9 @@ with st.sidebar:
             )
 
     if active_key:
-        st.success(f"{provider_cfg['name']} Connected")
+        st.success(f"{provider_cfg['name']}: Available")
     else:
-        st.warning(f"Paste your API key above ([Get Key]({provider_cfg['key_url']}))")
+        st.info(f"{provider_cfg['name']}: Not configured on server")
 
 # ==================================
 # Header Banner

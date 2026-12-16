@@ -74,10 +74,11 @@
                 </button>
             </nav>
 
-            <!-- Recent Chat Threads (ChatGPT/Gemini style) -->
+            <!-- Recent Chat Threads (Per-Browser Session) -->
             <div class="threads-section">
                 <div class="nav-label">Recent Chats</div>
                 <div class="threads-list" id="threadsList"></div>
+                <div class="privacy-note">Your chats are private to your browser session.</div>
             </div>
 
             <div class="sidebar-footer">
@@ -98,13 +99,13 @@
                     </svg>
                     <span>Export PDF</span>
                 </button>
-                <button class="nav-item settings-trigger" id="openSettingsBtn">
+                <button class="nav-item" id="openAboutBtn">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <circle cx="12" cy="12" r="3"/>
-                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                        <circle cx="12" cy="12" r="10"/>
+                        <line x1="12" y1="16" x2="12" y2="12"/>
+                        <line x1="12" y1="8" x2="12.01" y2="8"/>
                     </svg>
-                    <span>API &amp; Providers</span>
-                    <span class="status-dot" id="sidebarKeyDot" title="API Status"></span>
+                    <span>About</span>
                 </button>
             </div>
         </aside>
@@ -148,10 +149,10 @@
                         </select>
                     </div>
 
-                    <button class="token-status-pill" id="tokenStatusBtn" title="Configure API Keys">
+                    <div class="token-status-pill" id="tokenStatusBadge" title="Server Provider Status">
                         <span class="status-dot" id="headerKeyDot"></span>
-                        <span id="tokenStatusText">Connect AI</span>
-                    </button>
+                        <span id="tokenStatusText">Checking status...</span>
+                    </div>
 
                     <button class="icon-btn" id="themeToggleBtn" title="Toggle Dark / Light Theme" aria-label="Toggle theme">
                         <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -251,7 +252,7 @@
                         </div>
 
                         <div class="composer-box">
-                            <input type="file" id="chatImageInput" accept="image/*" hidden>
+                            <input type="file" id="chatImageInput" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
 
                             <button class="composer-icon-btn" id="chatAttachBtn" title="Attach image in chat (or Ctrl+V)" aria-label="Attach image">
                                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -309,7 +310,7 @@
                         </div>
 
                         <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Upload image area">
-                            <input type="file" id="imageInput" accept="image/*" hidden>
+                            <input type="file" id="imageInput" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
                             <div class="dropzone-empty" id="dropzoneEmpty">
                                 <div class="dropzone-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -319,7 +320,7 @@
                                     </svg>
                                 </div>
                                 <strong>Drop an image here or click to browse</strong>
-                                <span>Supports PNG, JPG, WEBP, GIF · You can also press Ctrl+V</span>
+                                <span>Supports PNG, JPG, WEBP (max 10 MB) · Or press Ctrl+V</span>
                             </div>
 
                             <div class="preview-wrapper" id="previewWrapper">
@@ -332,6 +333,11 @@
                                     <button type="button" class="chip-btn" id="removeImageBtn">Replace</button>
                                 </div>
                             </div>
+                        </div>
+
+                        <div class="sample-row">
+                            <button type="button" class="chip-btn" id="trySampleImgBtn">Try a sample image</button>
+                            <span class="sample-hint">Loads built-in architecture &amp; OCR notes</span>
                         </div>
 
                         <div class="mode-section">
@@ -409,6 +415,7 @@
                             <button type="button" class="chip-btn danger" id="clearDbHistoryBtn">Clear All</button>
                         </div>
                     </div>
+                    <p class="privacy-note-banner">Your saved outputs and chats are stored privately for your browser session only.</p>
 
                     <div class="history-grid" id="historyGrid"></div>
                 </div>
@@ -416,56 +423,51 @@
         </main>
     </div>
 
-    <!-- ===== PROVIDERS & API SETTINGS MODAL ===== -->
-    <div class="modal-overlay" id="settingsModal" aria-hidden="true">
-        <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <!-- ===== ABOUT MODAL ===== -->
+    <div class="modal-overlay" id="aboutModal" aria-hidden="true">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
             <div class="modal-header">
                 <div>
-                    <h3 id="settingsTitle">AI Providers &amp; API Keys</h3>
-                    <p>Connect Google Gemini, Groq, OpenAI, OpenRouter, or Hugging Face for instant answers</p>
+                    <h3 id="aboutTitle">Built by Abhishek Choudhary — AI Engineer</h3>
+                    <p>AbhiX — AI Workspace</p>
                 </div>
-                <button class="icon-btn" id="closeSettingsBtn" aria-label="Close settings">
+                <button class="icon-btn" id="closeAboutBtn" aria-label="Close about">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <line x1="18" y1="6" x2="6" y2="18"/>
                         <line x1="6" y1="6" x2="18" y2="18"/>
                     </svg>
                 </button>
             </div>
-
-            <div class="modal-body scrollable">
-                <div class="provider-tabs" id="settingsProviderTabs">
-                    <button type="button" class="provider-tab active" data-provider="gemini">Google Gemini <span class="tag-free">Free Tier</span></button>
-                    <button type="button" class="provider-tab" data-provider="groq">Groq <span class="tag-free">Ultra-Fast</span></button>
-                    <button type="button" class="provider-tab" data-provider="openai">OpenAI</button>
-                    <button type="button" class="provider-tab" data-provider="openrouter">OpenRouter</button>
-                    <button type="button" class="provider-tab" data-provider="huggingface">Hugging Face</button>
-                </div>
-
-                <div class="settings-alert" id="settingsKeyStatus">
-                    Checking provider status...
-                </div>
-
-                <div class="form-group">
-                    <div class="label-row">
-                        <label class="field-label" for="apiKeyInput" id="apiKeyLabel">API Key</label>
-                        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="key-link" id="getKeyLink">Get API Key &rarr;</a>
+            <div class="modal-body">
+                <p class="about-desc">
+                    AbhiX is a full-stack streaming AI workspace supporting multi-turn conversational reasoning, multimodal Vision Studio analysis (OCR, object detection, UI review), live web search grounding, and one-click PDF/TXT exports — with server-side API key isolation and per-browser session privacy.
+                </p>
+                <div>
+                    <span class="field-label">Tech Stack</span>
+                    <div class="about-stack-pills">
+                        <span class="stack-pill">Python</span>
+                        <span class="stack-pill">Flask</span>
+                        <span class="stack-pill">SQLAlchemy / SQLite</span>
+                        <span class="stack-pill">Gunicorn</span>
+                        <span class="stack-pill">Google GenAI SDK</span>
+                        <span class="stack-pill">OpenAI SDK</span>
+                        <span class="stack-pill">Pillow</span>
+                        <span class="stack-pill">ReportLab</span>
+                        <span class="stack-pill">HTML / CSS / Vanilla JS</span>
+                        <span class="stack-pill">Marked.js</span>
                     </div>
-                    <div class="key-input-row">
-                        <input type="password" id="apiKeyInput" class="text-input" placeholder="Paste API key...">
-                        <button type="button" class="chip-btn" id="testKeyBtn">Test Connection</button>
-                    </div>
-                    <small class="help-text">Stored locally in your browser &amp; backend <code>.env</code>. Never shared externally.</small>
                 </div>
-
-                <div class="form-group">
-                    <label class="field-label" for="systemPromptInput">Custom System Instructions <span class="optional-tag">(Optional)</span></label>
-                    <textarea id="systemPromptInput" class="text-input" rows="3" placeholder="e.g., Always reply in Hinglish, or act as a senior React &amp; Python mentor..."></textarea>
+                <div>
+                    <span class="field-label">Connect</span>
+                    <div class="about-links">
+                        <span class="about-link-item">GitHub: <a href="https://github.com/abhishekchoudhary88" target="_blank" rel="noopener noreferrer">github.com/abhishekchoudhary88</a></span>
+                        <span class="about-link-item">LinkedIn: <a href="https://www.linkedin.com/in/abhishek-choudhary-65012a303/" target="_blank" rel="noopener noreferrer">linkedin.com/in/abhishek-choudhary-65012a303</a></span>
+                        <span class="about-link-item">Email: <a href="mailto:abhic9666@gmail.com">abhic9666@gmail.com</a></span>
+                    </div>
                 </div>
             </div>
-
             <div class="modal-footer">
-                <button type="button" class="chip-btn" id="cancelSettingsBtn">Cancel</button>
-                <button type="button" class="primary-btn compact" id="saveSettingsBtn">Save &amp; Activate Provider</button>
+                <button type="button" class="primary-btn compact" id="closeAboutFooterBtn">Close</button>
             </div>
         </div>
     </div>

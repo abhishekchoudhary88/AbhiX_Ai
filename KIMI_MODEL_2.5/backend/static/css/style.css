@@ -402,6 +402,19 @@ body.light .studio-backdrop {
     padding: 8px 10px;
 }
 
+.privacy-note {
+    font-size: 11px;
+    color: var(--text-muted);
+    padding: 6px 10px 2px;
+    line-height: 1.4;
+}
+
+.privacy-note-banner {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin: -6px 0 0;
+}
+
 .thread-item {
     display: flex;
     align-items: center;
@@ -1336,6 +1349,68 @@ body.light .icon-moon { display: block; }
     gap: 8px;
     font-size: 12px;
     color: var(--text-secondary);
+}
+
+.sample-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.sample-hint {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.about-desc {
+    font-size: 13.5px;
+    line-height: 1.65;
+    color: var(--text-secondary);
+}
+
+.about-stack-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.stack-pill {
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+}
+
+.about-links {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.about-link-item code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+}
+
+.about-link-item a {
+    color: var(--text-primary);
+    text-decoration: none;
+    border-bottom: 1px solid var(--border-strong);
+    transition: color var(--transition), border-color var(--transition);
+}
+
+.about-link-item a:hover {
+    color: #818cf8;
+    border-color: #818cf8;
 }
 
 .field-label {

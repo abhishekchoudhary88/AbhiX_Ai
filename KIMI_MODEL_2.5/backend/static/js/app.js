@@ -16,10 +16,8 @@
         chatAttachmentPreviewUrl: "",
 
         providersMeta: {},
-        activeProvider: localStorage.getItem("abhix_ai_provider") || localStorage.getItem("abhishek_ai_provider") || "gemini",
-        settingsProvider: localStorage.getItem("abhix_ai_provider") || localStorage.getItem("abhishek_ai_provider") || "gemini",
-        apiKeys: JSON.parse(localStorage.getItem("abhix_ai_keys") || localStorage.getItem("abhishek_ai_keys") || "{}"),
-        systemPrompt: localStorage.getItem("abhix_ai_system_prompt") || localStorage.getItem("abhishek_ai_system_prompt") || "",
+        activeProvider: localStorage.getItem("abhix_ai_provider") || "gemini",
+        systemPrompt: localStorage.getItem("abhix_ai_system_prompt") || "",
 
         visionMode: "describe",
         selectedFile: null,
@@ -43,9 +41,7 @@
 
         navItems: document.querySelectorAll(".nav-item[data-view]"),
         historyCountBadge: document.getElementById("historyCountBadge"),
-        sidebarKeyDot: document.getElementById("sidebarKeyDot"),
         headerKeyDot: document.getElementById("headerKeyDot"),
-        tokenStatusBtn: document.getElementById("tokenStatusBtn"),
         tokenStatusText: document.getElementById("tokenStatusText"),
 
         viewTitle: document.getElementById("viewTitle"),
@@ -96,24 +92,12 @@
         copyVisionBtn: document.getElementById("copyVisionBtn"),
         pdfVisionBtn: document.getElementById("pdfVisionBtn"),
         continueInChatBtn: document.getElementById("continueInChatBtn"),
+        trySampleImgBtn: document.getElementById("trySampleImgBtn"),
 
         historySearchInput: document.getElementById("historySearchInput"),
         refreshHistoryBtn: document.getElementById("refreshHistoryBtn"),
         clearDbHistoryBtn: document.getElementById("clearDbHistoryBtn"),
         historyGrid: document.getElementById("historyGrid"),
-
-        openSettingsBtn: document.getElementById("openSettingsBtn"),
-        settingsModal: document.getElementById("settingsModal"),
-        closeSettingsBtn: document.getElementById("closeSettingsBtn"),
-        cancelSettingsBtn: document.getElementById("cancelSettingsBtn"),
-        saveSettingsBtn: document.getElementById("saveSettingsBtn"),
-        settingsProviderTabs: document.getElementById("settingsProviderTabs"),
-        settingsKeyStatus: document.getElementById("settingsKeyStatus"),
-        apiKeyLabel: document.getElementById("apiKeyLabel"),
-        getKeyLink: document.getElementById("getKeyLink"),
-        apiKeyInput: document.getElementById("apiKeyInput"),
-        testKeyBtn: document.getElementById("testKeyBtn"),
-        systemPromptInput: document.getElementById("systemPromptInput"),
 
         historyModal: document.getElementById("historyModal"),
         closeHistoryModalBtn: document.getElementById("closeHistoryModalBtn"),
@@ -122,6 +106,11 @@
         historyModalCopyBtn: document.getElementById("historyModalCopyBtn"),
         historyModalPdfBtn: document.getElementById("historyModalPdfBtn"),
         historyModalChatBtn: document.getElementById("historyModalChatBtn"),
+
+        openAboutBtn: document.getElementById("openAboutBtn"),
+        aboutModal: document.getElementById("aboutModal"),
+        closeAboutBtn: document.getElementById("closeAboutBtn"),
+        closeAboutFooterBtn: document.getElementById("closeAboutFooterBtn"),
 
         toastContainer: document.getElementById("toastContainer"),
         heroGreeting: document.getElementById("heroGreeting"),
@@ -144,11 +133,20 @@
         }, 2800);
     }
 
-    function apiHeaders(provider = state.activeProvider, extra = {}) {
-        const headers = { ...extra };
-        const key = state.apiKeys[provider];
-        if (key) headers["X-API-Key"] = key;
-        return headers;
+    const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+    const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+    function validateClientImage(file) {
+        if (!file) return "Please select an image file.";
+        const ext = (file.name || "").split(".").pop().toLowerCase();
+        const validExt = ["png", "jpg", "jpeg", "webp"].includes(ext);
+        if (!ALLOWED_IMAGE_TYPES.has(file.type) && !validExt) {
+            return "Invalid file type. Only PNG, JPG, and WEBP images are allowed.";
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
+            return "Image exceeds 10 MB limit. Please choose a smaller file.";
+        }
+        return null;
     }
 
     function formatBytes(bytes) {
@@ -299,18 +297,33 @@
     }
 
     // =========================================
-    // PROVIDERS, MODELS & SETTINGS
+    // PROVIDERS & MODELS STATUS
     // =========================================
+    const PROVIDER_BASE_LABELS = {
+        gemini: "Gemini",
+        groq: "Groq",
+        openai: "OpenAI",
+        openrouter: "OpenRouter",
+        huggingface: "HuggingFace",
+    };
+
     async function refreshApiStatus() {
         try {
-            const res = await fetch("/api/status", { headers: apiHeaders("gemini") });
+            const res = await fetch("/api/status");
             const data = await res.json();
             state.providersMeta = data.providers || {};
 
-            // Prefer server active provider if user hasn't manually picked a configured one
+            const anyConfigured = Object.values(state.providersMeta).some((p) => p?.configured);
+            [...el.providerSelect.options].forEach((opt) => {
+                const pid = opt.value;
+                const configured = Boolean(state.providersMeta[pid]?.configured);
+                const base = PROVIDER_BASE_LABELS[pid] || pid;
+                opt.textContent = configured ? base : `${base} (Unavailable)`;
+                opt.disabled = anyConfigured && !configured;
+            });
+
             const currentCfg = state.providersMeta[state.activeProvider];
-            const currentHasKey = Boolean(state.apiKeys[state.activeProvider] || currentCfg?.configured);
-            if (!currentHasKey && data.active_provider) {
+            if (!currentCfg?.configured && data.active_provider) {
                 state.activeProvider = data.active_provider;
             }
         } catch {
@@ -349,108 +362,14 @@
     }
 
     function isProviderConfigured(provider) {
-        return Boolean(state.apiKeys[provider] || state.providersMeta[provider]?.configured);
+        return Boolean(state.providersMeta[provider]?.configured);
     }
 
     function updateKeyIndicators() {
         const configured = isProviderConfigured(state.activeProvider);
         const providerName = state.providersMeta[state.activeProvider]?.name?.split(" ")[0] || state.activeProvider;
-        el.sidebarKeyDot.className = `status-dot ${configured ? "ok" : "warn"}`;
         el.headerKeyDot.className = `status-dot ${configured ? "ok" : "warn"}`;
-        el.tokenStatusText.textContent = configured ? `${providerName} Ready` : "Connect API Key";
-    }
-
-    function selectSettingsProvider(pid) {
-        state.settingsProvider = pid;
-        el.settingsProviderTabs.querySelectorAll(".provider-tab").forEach((t) => {
-            t.classList.toggle("active", t.dataset.provider === pid);
-        });
-        const meta = state.providersMeta[pid] || {};
-        el.apiKeyLabel.textContent = `${meta.name || pid} API Key`;
-        el.apiKeyInput.placeholder = meta.key_placeholder || "Paste API key...";
-        el.apiKeyInput.value = state.apiKeys[pid] || "";
-        el.getKeyLink.href = meta.key_url || "#";
-
-        if (isProviderConfigured(pid)) {
-            el.settingsKeyStatus.className = "settings-alert ok";
-            const prev = state.apiKeys[pid]
-                ? `${state.apiKeys[pid].slice(0, 6)}...${state.apiKeys[pid].slice(-4)}`
-                : meta.key_preview;
-            el.settingsKeyStatus.innerHTML = `<strong>${meta.name}</strong> is configured (${prev || "active"}).`;
-        } else {
-            el.settingsKeyStatus.className = "settings-alert warn";
-            el.settingsKeyStatus.innerHTML = `<strong>${meta.name || pid}</strong> needs an API key. Click <em>Get API Key &rarr;</em> on the right (Google Gemini &amp; Groq offer free keys), paste it below, and click Save.`;
-        }
-    }
-
-    function openSettings(providerOverride = null) {
-        el.systemPromptInput.value = state.systemPrompt;
-        selectSettingsProvider(providerOverride || state.activeProvider);
-        el.settingsModal.classList.add("open");
-        el.settingsModal.setAttribute("aria-hidden", "false");
-    }
-
-    function closeSettings() {
-        el.settingsModal.classList.remove("open");
-        el.settingsModal.setAttribute("aria-hidden", "true");
-    }
-
-    async function testProviderKey() {
-        const pid = state.settingsProvider;
-        const key = el.apiKeyInput.value.trim() || state.apiKeys[pid] || "";
-        el.testKeyBtn.disabled = true;
-        el.testKeyBtn.textContent = "Testing...";
-        try {
-            const res = await fetch("/api/test-key", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ provider: pid, api_key: key }),
-            });
-            const data = await res.json();
-            if (res.ok && data.ok) {
-                el.settingsKeyStatus.className = "settings-alert ok";
-                el.settingsKeyStatus.textContent = data.message;
-                showToast(data.message, "success");
-            } else {
-                el.settingsKeyStatus.className = "settings-alert warn";
-                el.settingsKeyStatus.textContent = data.error || "Connection test failed.";
-                showToast("Connection failed", "error");
-            }
-        } catch {
-            showToast("Could not reach backend.", "error");
-        } finally {
-            el.testKeyBtn.disabled = false;
-            el.testKeyBtn.textContent = "Test Connection";
-        }
-    }
-
-    async function saveSettings() {
-        const pid = state.settingsProvider;
-        const key = el.apiKeyInput.value.trim();
-        state.systemPrompt = el.systemPromptInput.value.trim();
-        localStorage.setItem("abhix_ai_system_prompt", state.systemPrompt);
-
-        if (key) {
-            state.apiKeys[pid] = key;
-            localStorage.setItem("abhix_ai_keys", JSON.stringify(state.apiKeys));
-        }
-
-        state.activeProvider = pid;
-        localStorage.setItem("abhix_ai_provider", pid);
-
-        try {
-            await fetch("/api/settings", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ provider: pid, api_key: key }),
-            });
-        } catch {
-            // localStorage key still sent via X-API-Key
-        }
-
-        await refreshApiStatus();
-        closeSettings();
-        showToast(`${state.providersMeta[pid]?.name || pid} activated!`, "success");
+        el.tokenStatusText.textContent = configured ? `${providerName} Available` : "Not Configured";
     }
 
     // =========================================
@@ -568,14 +487,6 @@
                 bubble.appendChild(p);
             } else {
                 renderMarkdown(bubble, msg.content, Boolean(msg.streaming));
-                if (msg.code === "auth_error") {
-                    const fixBtn = document.createElement("button");
-                    fixBtn.type = "button";
-                    fixBtn.className = "inline-fix-btn";
-                    fixBtn.textContent = "Connect Free API Key (Gemini / Groq)";
-                    fixBtn.onclick = () => openSettings();
-                    bubble.appendChild(fixBtn);
-                }
             }
 
             wrap.appendChild(bubble);
@@ -682,8 +593,9 @@
     }
 
     function setChatAttachment(file) {
-        if (!file || !file.type.startsWith("image/")) {
-            showToast("Please choose an image file.", "error");
+        const err = validateClientImage(file);
+        if (err) {
+            showToast(err, "error");
             return;
         }
         state.chatAttachment = file;
@@ -802,14 +714,13 @@
 
                 fetchOpts = {
                     method: "POST",
-                    headers: apiHeaders(provider),
                     body: fd,
                     signal: state.abortController.signal,
                 };
             } else {
                 fetchOpts = {
                     method: "POST",
-                    headers: apiHeaders(provider, { "Content-Type": "application/json" }),
+                    headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                         message: text,
                         history: historyPayload,
@@ -905,7 +816,8 @@
 
     function exportChatTxt() {
         if (!state.chatMessages.length) return showToast("No chat messages to export.", "error");
-        let content = `AbhiX AI — Chat Export (${new Date().toLocaleString()})\n${"=".repeat(50)}\n\n`;
+        const istTime = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+        let content = `AbhiX — Chat Export (${istTime} IST)\n${"=".repeat(50)}\n\n`;
         state.chatMessages.forEach((m) => {
             content += `${m.role === "user" ? "You" : "AbhiX AI"}:\n${m.content}\n\n`;
         });
@@ -968,8 +880,9 @@
     // VISION STUDIO PRO
     // =========================================
     function setImageFile(file) {
-        if (!file || !file.type.startsWith("image/")) {
-            return showToast("Please select a valid image file.", "error");
+        const err = validateClientImage(file);
+        if (err) {
+            return showToast(err, "error");
         }
         state.selectedFile = file;
         el.imagePreview.src = URL.createObjectURL(file);
@@ -1013,21 +926,12 @@
         try {
             const res = await fetch("/predict", {
                 method: "POST",
-                headers: apiHeaders(state.activeProvider),
                 body: fd,
             });
             const data = await res.json();
             if (!res.ok) {
                 renderMarkdown(el.imageResult, `**Error:** ${data.result || data.error || "Analysis failed."}`);
-                if (data.code === "auth_error") {
-                    const fixBtn = document.createElement("button");
-                    fixBtn.type = "button";
-                    fixBtn.className = "inline-fix-btn";
-                    fixBtn.textContent = "Connect API Key";
-                    fixBtn.onclick = () => openSettings();
-                    el.imageResult.appendChild(fixBtn);
-                }
-                showToast("Vision analysis failed", "error");
+                showToast(data.result || "Vision analysis failed", "error");
             } else {
                 state.lastVisionResult = data.result;
                 renderMarkdown(el.imageResult, data.result);
@@ -1122,6 +1026,29 @@
         });
     }
 
+    async function loadSampleVisionImage() {
+        try {
+            const res = await fetch("/static/sample_notes.png");
+            if (!res.ok) throw new Error("Sample not found");
+            const blob = await res.blob();
+            const file = new File([blob], "sample_notes.png", { type: "image/png" });
+            setImageFile(file);
+            showToast("Sample image loaded — click Analyze Image!", "info");
+        } catch {
+            showToast("Could not load sample image.", "error");
+        }
+    }
+
+    function openAboutModal() {
+        el.aboutModal.classList.add("open");
+        el.aboutModal.setAttribute("aria-hidden", "false");
+    }
+
+    function closeAboutModal() {
+        el.aboutModal.classList.remove("open");
+        el.aboutModal.setAttribute("aria-hidden", "true");
+    }
+
     function openHistoryModal(item) {
         state.activeHistoryItem = item;
         el.historyModalTimestamp.textContent = `Entry #${item.id} · ${item.timestamp || ""}`;
@@ -1155,9 +1082,6 @@
             localStorage.setItem("abhix_ai_provider", state.activeProvider);
             populateModelsForProvider(state.activeProvider);
             updateKeyIndicators();
-            if (!isProviderConfigured(state.activeProvider)) {
-                openSettings(state.activeProvider);
-            }
         });
 
         // Quick-start cards
@@ -1234,6 +1158,7 @@
             if (e.dataTransfer.files?.[0]) setImageFile(e.dataTransfer.files[0]);
         });
         el.removeImageBtn.addEventListener("click", clearImageFile);
+        el.trySampleImgBtn.addEventListener("click", loadSampleVisionImage);
 
         el.modePills.querySelectorAll(".mode-pill").forEach((pill) => {
             pill.addEventListener("click", () => {
@@ -1278,18 +1203,12 @@
             loadHistory();
         });
 
-        // Settings Modal
-        el.openSettingsBtn.addEventListener("click", () => openSettings());
-        el.tokenStatusBtn.addEventListener("click", () => openSettings());
-        el.closeSettingsBtn.addEventListener("click", closeSettings);
-        el.cancelSettingsBtn.addEventListener("click", closeSettings);
-        el.saveSettingsBtn.addEventListener("click", saveSettings);
-        el.testKeyBtn.addEventListener("click", testProviderKey);
-        el.settingsProviderTabs.querySelectorAll(".provider-tab").forEach((tab) => {
-            tab.addEventListener("click", () => selectSettingsProvider(tab.dataset.provider));
-        });
-        el.settingsModal.addEventListener("click", (e) => {
-            if (e.target === el.settingsModal) closeSettings();
+        // About Modal
+        el.openAboutBtn.addEventListener("click", openAboutModal);
+        el.closeAboutBtn.addEventListener("click", closeAboutModal);
+        el.closeAboutFooterBtn.addEventListener("click", closeAboutModal);
+        el.aboutModal.addEventListener("click", (e) => {
+            if (e.target === el.aboutModal) closeAboutModal();
         });
 
         // History Modal
@@ -1328,7 +1247,7 @@
 
         document.addEventListener("keydown", (e) => {
             if (e.key === "Escape") {
-                if (el.settingsModal.classList.contains("open")) closeSettings();
+                if (el.aboutModal.classList.contains("open")) closeAboutModal();
                 if (el.historyModal.classList.contains("open")) closeHistoryModal();
                 return;
             }
@@ -1347,6 +1266,9 @@
     // =========================================
     // INIT
     // =========================================
+    // Scrub any legacy client-side key storage
+    localStorage.removeItem("abhix_ai_keys");
+    localStorage.removeItem("abhishek_ai_keys");
     initTheme();
     bindEvents();
     initStudioPolish();

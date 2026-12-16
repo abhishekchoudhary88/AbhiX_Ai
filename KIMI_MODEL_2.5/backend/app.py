@@ -1,36 +1,61 @@
 import base64
+import hashlib
 import io
 import json
 import os
 import re
+import threading
 import time
 import traceback
 import uuid
-from datetime import datetime
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
+
+try:
+    from zoneinfo import ZoneInfo
+    IST_TZ = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def to_ist(dt):
+    if not dt:
+        return datetime.now(IST_TZ)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(IST_TZ)
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, Response, jsonify, render_template, request, send_file, stream_with_context
+from flask import Flask, Response, g, jsonify, render_template, request, send_file, stream_with_context
 from flask_sqlalchemy import SQLAlchemy
 from google import genai
 from google.genai import types as genai_types
+from itsdangerous import BadSignature, URLSafeSerializer
 from openai import APIConnectionError, AuthenticationError, OpenAI, RateLimitError
+from PIL import Image, UnidentifiedImageError
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
+from sqlalchemy import text as sql_text
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_PATH = os.path.join(BASE_DIR, ".env")
 load_dotenv(ENV_PATH)
 
 # ==================================
-# Flask Setup
+# Flask Setup & Limits
 # ==================================
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+ALLOWED_IMAGE_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
+MAX_MESSAGE_CHARS = 8000
 
 app = Flask(__name__)
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///app.db"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20 MB
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 
 db = SQLAlchemy(app)
 
@@ -99,8 +124,8 @@ PROVIDERS = {
     },
     "huggingface": {
         "name": "Hugging Face Router",
-        "env_var": "HF_TOKEN",
-        "alt_env_vars": ["HUGGINGFACEHUB_API_TOKEN"],
+        "env_var": "HUGGINGFACE_API_KEY",
+        "alt_env_vars": ["HF_TOKEN", "HUGGINGFACEHUB_API_TOKEN"],
         "base_url": "https://router.huggingface.co/v1",
         "models": [
             {"id": "Qwen/Qwen3-32B", "label": "Qwen 3 32B", "vision": False},
@@ -110,8 +135,6 @@ PROVIDERS = {
         ],
         "default_model": "Qwen/Qwen3-32B",
         "default_vision_model": "moonshotai/Kimi-K2.5",
-        "key_url": "https://huggingface.co/settings/tokens",
-        "key_placeholder": "hf_...",
     },
 }
 
@@ -144,12 +167,14 @@ STYLE_PRESETS = {
 
 class Prediction(db.Model):
     id = db.Column(db.Integer, primary_key=True)
+    session_id = db.Column(db.String(64), index=True, nullable=False, default="")
     result = db.Column(db.Text)
     timestamp = db.Column(db.DateTime, default=datetime.utcnow)
 
 
 class Chat(db.Model):
     id = db.Column(db.Integer, primary_key=True)
+    session_id = db.Column(db.String(64), index=True, nullable=False, default="")
     role = db.Column(db.String(10))
     message = db.Column(db.Text)
     timestamp = db.Column(db.DateTime, default=datetime.utcnow)
@@ -157,6 +182,7 @@ class Chat(db.Model):
 
 class Conversation(db.Model):
     id = db.Column(db.String(36), primary_key=True)
+    session_id = db.Column(db.String(64), index=True, nullable=False, default="")
     title = db.Column(db.String(140), default="New Chat")
     provider = db.Column(db.String(32), default="gemini")
     model = db.Column(db.String(120), default="gemini-3.5-flash-lite")
@@ -175,39 +201,111 @@ class ThreadMessage(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
-with app.app_context():
+def ensure_schema_and_clean_legacy():
+    """Migrate existing tables to include session_id and wipe old shared records."""
     db.create_all()
+    for table in ("prediction", "chat", "conversation"):
+        cols = [row[1] for row in db.session.execute(sql_text(f"PRAGMA table_info({table})")).fetchall()]
+        if "session_id" not in cols:
+            db.session.execute(sql_text(f"ALTER TABLE {table} ADD COLUMN session_id VARCHAR(64) NOT NULL DEFAULT ''"))
+            db.session.execute(sql_text(f"CREATE INDEX IF NOT EXISTS ix_{table}_session_id ON {table} (session_id)"))
+
+    # Clear legacy un-scoped shared records so new visitors never see old data
+    db.session.execute(sql_text("DELETE FROM thread_message WHERE conversation_id IN (SELECT id FROM conversation WHERE session_id IS NULL OR session_id = '')"))
+    db.session.execute(sql_text("DELETE FROM conversation WHERE session_id IS NULL OR session_id = ''"))
+    db.session.execute(sql_text("DELETE FROM prediction WHERE session_id IS NULL OR session_id = ''"))
+    db.session.execute(sql_text("DELETE FROM chat WHERE session_id IS NULL OR session_id = ''"))
+    # Clear legacy unused user table if present
+    tables = [row[0] for row in db.session.execute(sql_text("SELECT name FROM sqlite_master WHERE type='table'")).fetchall()]
+    if "user" in tables:
+        db.session.execute(sql_text("DELETE FROM user"))
+    db.session.commit()
+
+
+with app.app_context():
+    ensure_schema_and_clean_legacy()
+
 
 # ==================================
-# Helpers: Keys, Env, Search, Think Filter
+# Per-Browser Anonymous Session Isolation
 # ==================================
 
+SESSION_COOKIE_NAME = "abhix_sid"
 
-def update_env_var(key_name, value):
-    lines = []
-    if os.path.exists(ENV_PATH):
-        with open(ENV_PATH, "r", encoding="utf-8") as f:
-            lines = [line for line in f.readlines() if not line.startswith(f"{key_name}=")]
-    if value:
-        lines.append(f"{key_name}={value}\n")
-    with open(ENV_PATH, "w", encoding="utf-8") as f:
-        f.writelines(lines)
-    if value:
-        os.environ[key_name] = value
+
+def _get_session_secret():
+    env_secret = (os.environ.get("SESSION_SECRET") or "").strip().strip('"').strip("'")
+    if env_secret:
+        return env_secret
+    instance_dir = os.path.join(BASE_DIR, "instance")
+    os.makedirs(instance_dir, exist_ok=True)
+    secret_path = os.path.join(instance_dir, ".session_secret")
+    if os.path.exists(secret_path):
+        with open(secret_path, "r", encoding="utf-8") as f:
+            val = f.read().strip()
+            if val:
+                return val
+    new_secret = uuid.uuid4().hex + uuid.uuid4().hex
+    with open(secret_path, "w", encoding="utf-8") as f:
+        f.write(new_secret)
+    return new_secret
+
+
+_SESSION_SERIALIZER = URLSafeSerializer(_get_session_secret(), salt="abhix-session-v1")
+
+
+def read_session_id():
+    raw = request.cookies.get(SESSION_COOKIE_NAME)
+    if not raw:
+        return None
+    try:
+        sid = _SESSION_SERIALIZER.loads(raw)
+        if isinstance(sid, str) and len(sid) >= 16:
+            return sid
+    except BadSignature:
+        return None
+    return None
+
+
+def get_or_create_session_id():
+    if getattr(g, "_session_id", None):
+        return g._session_id
+    sid = read_session_id()
+    if not sid:
+        sid = uuid.uuid4().hex
+        g._set_session_cookie = True
+    g._session_id = sid
+    return sid
+
+
+@app.after_request
+def attach_session_cookie(response):
+    if getattr(g, "_set_session_cookie", False) and getattr(g, "_session_id", None):
+        token = _SESSION_SERIALIZER.dumps(g._session_id)
+        is_https = request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            token,
+            max_age=30 * 24 * 3600,
+            httponly=True,
+            samesite="Lax",
+            secure=is_https,
+            path="/",
+        )
+    return response
+
+# ==================================
+# Helpers: Keys, Rate Limit, Upload Validation
+# ==================================
 
 
 def clean_key(val):
     return (val or "").strip().strip('"').strip("'").strip()
 
 
-def resolve_api_key(provider="gemini", override=None):
-    if override and clean_key(override):
-        return clean_key(override)
-    header_key = clean_key(request.headers.get("X-API-Key"))
-    if header_key:
-        return header_key
-
-    load_dotenv(ENV_PATH, override=True)
+def resolve_api_key(provider="gemini"):
+    """Read API keys strictly from backend environment variables."""
+    load_dotenv(ENV_PATH, override=False)
     cfg = PROVIDERS.get(provider, PROVIDERS["gemini"])
     candidates = [cfg["env_var"], *cfg.get("alt_env_vars", [])]
     if provider == "gemini":
@@ -218,6 +316,86 @@ def resolve_api_key(provider="gemini", override=None):
             if val:
                 return val
     return ""
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe per-IP rate limiter for public demo abuse protection."""
+
+    def __init__(self):
+        self._hits = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, key, limit, window_seconds):
+        now = time.monotonic()
+        cutoff = now - window_seconds
+        with self._lock:
+            dq = self._hits[key]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                retry_after = max(1, int(dq[0] + window_seconds - now))
+                return False, retry_after
+            dq.append(now)
+            return True, 0
+
+
+rate_limiter = SlidingWindowRateLimiter()
+
+
+def get_client_ip():
+    forwarded = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    return forwarded or request.remote_addr or "unknown"
+
+
+def check_rate_limit(bucket, limit=20, window_seconds=60):
+    ip = get_client_ip()
+    allowed, retry_after = rate_limiter.allow(f"{bucket}:{ip}", limit, window_seconds)
+    if not allowed:
+        return (
+            jsonify(
+                {
+                    "error": f"Too many requests from your IP. Please wait {retry_after}s and try again.",
+                    "response": f"Too many requests from your IP. Please wait {retry_after}s and try again.",
+                    "result": f"Too many requests from your IP. Please wait {retry_after}s and try again.",
+                    "code": "rate_limit",
+                }
+            ),
+            429,
+        )
+    return None
+
+
+def validate_image_upload(file_storage):
+    """Validate extension, size (<=10MB), and real image format via Pillow."""
+    filename = (file_storage.filename or "").strip()
+    ext = os.path.splitext(filename)[1].lower()
+    if filename and ext not in ALLOWED_IMAGE_EXTENSIONS:
+        return None, None, "Invalid file type. Only PNG, JPG, and WEBP images are allowed."
+
+    image_bytes = file_storage.read()
+    if not image_bytes:
+        return None, None, "Uploaded image file is empty."
+    if len(image_bytes) > MAX_UPLOAD_BYTES:
+        return None, None, "Image exceeds the 10 MB limit. Please upload a smaller file."
+
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            img.verify()
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            fmt = (img.format or "").upper()
+    except (UnidentifiedImageError, Exception):
+        return None, None, "Invalid image file. Only valid PNG, JPG, and WEBP images are allowed."
+
+    if fmt not in ALLOWED_IMAGE_FORMATS:
+        return None, None, "Unsupported image format. Only PNG, JPG, and WEBP images are allowed."
+
+    return image_bytes, ALLOWED_IMAGE_FORMATS[fmt], None
+
+
+@app.errorhandler(413)
+def handle_request_too_large(_err):
+    msg = "Upload too large. Maximum allowed size is 10 MB."
+    return jsonify({"error": msg, "response": msg, "result": msg, "code": "validation_error"}), 413
 
 
 def get_active_provider():
@@ -345,8 +523,8 @@ def classify_error(err, provider="gemini"):
     lower = msg.lower()
     if isinstance(err, AuthenticationError) or "401" in msg or "api_key_invalid" in lower or "api key not valid" in lower or "unauthorized" in lower:
         return (
-            f"{PROVIDERS.get(provider, {}).get('name', provider)} API key is invalid or expired. "
-            "Open API & Providers in the sidebar to update your key.",
+            f"{PROVIDERS.get(provider, {}).get('name', provider)} service authentication failed. "
+            "Please try another available provider or contact the administrator.",
             "auth_error",
             401,
         )
@@ -379,11 +557,13 @@ def make_title(text):
     return clean[:48] + ("..." if len(clean) > 48 else "")
 
 
-def save_turn(conversation_id, provider, model, user_text, assistant_text, image_preview=None):
-    conv = Conversation.query.get(conversation_id) if conversation_id else None
+def save_turn(session_id, conversation_id, provider, model, user_text, assistant_text, image_preview=None):
+    conv = Conversation.query.filter_by(id=conversation_id, session_id=session_id).first() if conversation_id else None
     if not conv:
+        new_id = conversation_id if (conversation_id and not Conversation.query.get(conversation_id)) else str(uuid.uuid4())
         conv = Conversation(
-            id=conversation_id or str(uuid.uuid4()),
+            id=new_id,
+            session_id=session_id,
             title=make_title(user_text),
             provider=provider,
             model=model,
@@ -414,9 +594,9 @@ def save_turn(conversation_id, provider, model, user_text, assistant_text, image
             model=model,
         )
     )
-    db.session.add(Chat(role="user", message=user_text))
-    db.session.add(Chat(role="assistant", message=assistant_text))
-    db.session.add(Prediction(result=assistant_text))
+    db.session.add(Chat(session_id=session_id, role="user", message=user_text))
+    db.session.add(Chat(session_id=session_id, role="assistant", message=assistant_text))
+    db.session.add(Prediction(session_id=session_id, result=assistant_text))
     db.session.commit()
     return conv
 
@@ -428,8 +608,8 @@ def save_turn(conversation_id, provider, model, user_text, assistant_text, image
 
 def build_system_prompt(style="balanced", custom_system="", web_context=""):
     base = custom_system.strip() if custom_system.strip() else STYLE_PRESETS.get(style, STYLE_PRESETS["balanced"])
-    today_str = datetime.now().strftime("%Y-%m-%d")
-    prompt = f"{base}\nCurrent local date: {today_str}."
+    today_str = datetime.now(IST_TZ).strftime("%Y-%m-%d")
+    prompt = f"{base}\nCurrent local date (IST): {today_str}."
     if web_context:
         prompt += (
             "\n\nUse the following live web search context when relevant to answer accurately:\n"
@@ -439,13 +619,29 @@ def build_system_prompt(style="balanced", custom_system="", web_context=""):
 
 
 _GEMINI_MODELS_CACHE = {"key_hash": "", "ts": 0.0, "models": []}
+_EXCLUDED_MODEL_TERMS = (
+    "banana",
+    "image",
+    "imagen",
+    "veo",
+    "tts",
+    "audio",
+    "embedding",
+    "aqa",
+    "robotics",
+    "computer-use",
+    "lyria",
+    "deep-research",
+    "live",
+    "tuning",
+)
 
 
 def fetch_live_gemini_models(api_key):
-    """Query Gemini API for models supporting generateContent with short cache."""
+    """Query Gemini API for clean chat/multimodal models supporting generateContent."""
     if not api_key:
         return []
-    key_sig = f"{api_key[:6]}:{len(api_key)}"
+    key_sig = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
     now = time.time()
     if _GEMINI_MODELS_CACHE["key_hash"] == key_sig and (now - _GEMINI_MODELS_CACHE["ts"]) < 300 and _GEMINI_MODELS_CACHE["models"]:
         return _GEMINI_MODELS_CACHE["models"]
@@ -453,20 +649,31 @@ def fetch_live_gemini_models(api_key):
     try:
         client = genai.Client(api_key=api_key)
         found = []
+        seen_ids = set()
+        seen_labels = set()
         for m in client.models.list():
             name = getattr(m, "name", "") or ""
-            short_id = name.replace("models/", "")
+            short_id = name.replace("models/", "").strip()
+            low_id = short_id.lower()
             actions = getattr(m, "supported_actions", None) or []
-            if "gemini" not in short_id.lower():
+            display = (getattr(m, "display_name", "") or short_id).strip()
+            low_disp = display.lower()
+
+            if "gemini" not in low_id:
                 continue
-            if any(skip in short_id.lower() for skip in ("embedding", "imagen", "veo", "tts", "aqa", "robotics", "computer-use")):
+            if any(term in low_id or term in low_disp for term in _EXCLUDED_MODEL_TERMS):
+                continue
+            if low_id.endswith(("-latest", "-001", "-002", "-exp")):
                 continue
             if actions and "generateContent" not in actions:
                 continue
-            display = getattr(m, "display_name", "") or short_id
+            if low_id in seen_ids or low_disp in seen_labels:
+                continue
+
+            seen_ids.add(low_id)
+            seen_labels.add(low_disp)
             found.append({"id": short_id, "label": display, "vision": True})
 
-        # Prioritize 3.5-flash-lite and newer Gemini models first
         def sort_key(item):
             mid = item["id"].lower()
             if mid == "gemini-3.5-flash-lite":
@@ -481,7 +688,7 @@ def fetch_live_gemini_models(api_key):
         if found:
             _GEMINI_MODELS_CACHE["key_hash"] = key_sig
             _GEMINI_MODELS_CACHE["ts"] = now
-            _GEMINI_MODELS_CACHE["models"] = found[:12]
+            _GEMINI_MODELS_CACHE["models"] = found[:8]
             return _GEMINI_MODELS_CACHE["models"]
     except Exception:
         pass
@@ -622,6 +829,7 @@ def iter_openai_compat_stream(provider, api_key, model, system_prompt, history, 
 
 @app.route("/")
 def home():
+    get_or_create_session_id()
     return render_template("index.html")
 
 
@@ -652,12 +860,9 @@ def api_status():
         provider_status[pid] = {
             "name": cfg["name"],
             "configured": bool(key),
-            "key_preview": f"{key[:6]}...{key[-4:]}" if len(key) > 10 else ("***" if key else ""),
             "models": models,
             "default_model": default_model,
             "default_vision_model": default_vision_model,
-            "key_url": cfg["key_url"],
-            "key_placeholder": cfg["key_placeholder"],
         }
 
     active = get_active_provider()
@@ -671,50 +876,6 @@ def api_status():
     )
 
 
-@app.route("/api/settings", methods=["POST"])
-def save_settings():
-    data = request.get_json(silent=True) or {}
-    provider = (data.get("provider") or "gemini").strip().lower()
-    if provider not in PROVIDERS:
-        return jsonify({"ok": False, "error": "Unknown provider."}), 400
-
-    api_key = (data.get("api_key") or "").strip()
-    if api_key:
-        update_env_var(PROVIDERS[provider]["env_var"], api_key)
-    update_env_var("DEFAULT_PROVIDER", provider)
-
-    return jsonify({"ok": True, "active_provider": provider})
-
-
-@app.route("/api/test-key", methods=["POST"])
-def test_key():
-    data = request.get_json(silent=True) or {}
-    provider = (data.get("provider") or "gemini").strip().lower()
-    if provider not in PROVIDERS:
-        return jsonify({"ok": False, "error": "Unknown provider."}), 400
-
-    api_key = resolve_api_key(provider, override=data.get("api_key"))
-    if not api_key:
-        return jsonify({"ok": False, "error": "Please enter an API key first."}), 400
-
-    try:
-        if provider == "gemini":
-            client = genai.Client(api_key=api_key)
-            models = list(client.models.list())
-            return jsonify({"ok": True, "message": f"Connected to Google Gemini ({len(models)} models available)."})
-        else:
-            client = OpenAI(base_url=PROVIDERS[provider]["base_url"], api_key=api_key)
-            client.chat.completions.create(
-                model=PROVIDERS[provider]["default_model"],
-                messages=[{"role": "user", "content": "Hi"}],
-                max_tokens=5,
-            )
-            return jsonify({"ok": True, "message": f"Connected to {PROVIDERS[provider]['name']}!"})
-    except Exception as err:
-        msg, code, status = classify_error(err, provider)
-        return jsonify({"ok": False, "error": msg, "code": code}), status
-
-
 # ==================================
 # Routes: Conversations (Threads)
 # ==================================
@@ -722,7 +883,15 @@ def test_key():
 
 @app.route("/api/conversations", methods=["GET"])
 def list_conversations():
-    convs = Conversation.query.order_by(Conversation.updated_at.desc()).limit(50).all()
+    sid = read_session_id()
+    if not sid:
+        return jsonify([])
+    convs = (
+        Conversation.query.filter_by(session_id=sid)
+        .order_by(Conversation.updated_at.desc())
+        .limit(50)
+        .all()
+    )
     return jsonify(
         [
             {
@@ -730,7 +899,7 @@ def list_conversations():
                 "title": c.title,
                 "provider": c.provider,
                 "model": c.model,
-                "updated_at": c.updated_at.isoformat() if c.updated_at else "",
+                "updated_at": to_ist(c.updated_at).isoformat() if c.updated_at else "",
             }
             for c in convs
         ]
@@ -739,9 +908,11 @@ def list_conversations():
 
 @app.route("/api/conversations", methods=["POST"])
 def create_conversation():
+    sid = get_or_create_session_id()
     data = request.get_json(silent=True) or {}
     conv = Conversation(
         id=str(uuid.uuid4()),
+        session_id=sid,
         title=(data.get("title") or "New Chat").strip()[:140],
         provider=data.get("provider") or get_active_provider(),
         model=data.get("model") or PROVIDERS[get_active_provider()]["default_model"],
@@ -753,7 +924,10 @@ def create_conversation():
 
 @app.route("/api/conversations/<conv_id>", methods=["GET"])
 def get_conversation(conv_id):
-    conv = Conversation.query.get(conv_id)
+    sid = read_session_id()
+    if not sid:
+        return jsonify({"error": "Conversation not found"}), 404
+    conv = Conversation.query.filter_by(id=conv_id, session_id=sid).first()
     if not conv:
         return jsonify({"error": "Conversation not found"}), 404
     msgs = (
@@ -784,7 +958,10 @@ def get_conversation(conv_id):
 
 @app.route("/api/conversations/<conv_id>", methods=["PATCH"])
 def rename_conversation(conv_id):
-    conv = Conversation.query.get(conv_id)
+    sid = read_session_id()
+    if not sid:
+        return jsonify({"error": "Conversation not found"}), 404
+    conv = Conversation.query.filter_by(id=conv_id, session_id=sid).first()
     if not conv:
         return jsonify({"error": "Conversation not found"}), 404
     data = request.get_json(silent=True) or {}
@@ -797,7 +974,10 @@ def rename_conversation(conv_id):
 
 @app.route("/api/conversations/<conv_id>", methods=["DELETE"])
 def delete_conversation(conv_id):
-    conv = Conversation.query.get(conv_id)
+    sid = read_session_id()
+    if not sid:
+        return jsonify({"error": "Conversation not found"}), 404
+    conv = Conversation.query.filter_by(id=conv_id, session_id=sid).first()
     if not conv:
         return jsonify({"error": "Conversation not found"}), 404
     ThreadMessage.query.filter_by(conversation_id=conv.id).delete()
@@ -812,6 +992,7 @@ def delete_conversation(conv_id):
 
 
 def parse_chat_payload():
+    image_error = None
     if request.content_type and "multipart/form-data" in request.content_type:
         user_message = (request.form.get("message") or "").strip()
         history = json.loads(request.form.get("history") or "[]")
@@ -823,8 +1004,10 @@ def parse_chat_payload():
         web_search = request.form.get("web_search") == "true"
         image_preview = (request.form.get("image_preview") or "").strip() or None
         file = request.files.get("image")
-        image_bytes = file.read() if file else None
-        image_mime = file.mimetype if file and file.mimetype and file.mimetype.startswith("image/") else "image/jpeg"
+        if file and (file.filename or file.mimetype):
+            image_bytes, image_mime, image_error = validate_image_upload(file)
+        else:
+            image_bytes, image_mime = None, None
     else:
         data = request.get_json(silent=True) or {}
         user_message = (data.get("message") or "").strip()
@@ -838,6 +1021,11 @@ def parse_chat_payload():
         image_preview = None
         image_bytes = None
         image_mime = None
+
+    if len(user_message) > MAX_MESSAGE_CHARS:
+        user_message = user_message[:MAX_MESSAGE_CHARS]
+    if image_preview and len(image_preview) > 250_000:
+        image_preview = None
 
     if provider not in PROVIDERS:
         provider = "gemini"
@@ -856,24 +1044,29 @@ def parse_chat_payload():
         "image_bytes": image_bytes,
         "image_mime": image_mime,
         "image_preview": image_preview,
+        "image_error": image_error,
     }
 
 
 @app.route("/chat/stream", methods=["POST"])
 def chat_stream():
+    limited = check_rate_limit("chat", limit=20, window_seconds=60)
+    if limited:
+        return limited
+
     payload = parse_chat_payload()
+    if payload["image_error"]:
+        return jsonify({"error": payload["image_error"], "code": "validation_error"}), 400
     if not payload["message"] and not payload["image_bytes"]:
         return jsonify({"error": "Please enter a message or attach an image.", "code": "validation_error"}), 400
 
     provider = payload["provider"]
     api_key = resolve_api_key(provider)
     if not api_key:
-        msg = (
-            f"No API key configured for {PROVIDERS[provider]['name']}. "
-            "Open API & Providers in the sidebar to add your key (Gemini, Groq, OpenAI, OpenRouter, or Hugging Face)."
-        )
-        return jsonify({"error": msg, "response": msg, "code": "auth_error"}), 401
+        msg = f"{PROVIDERS[provider]['name']} is not configured on the server."
+        return jsonify({"error": msg, "response": msg, "code": "auth_error"}), 503
 
+    sid = get_or_create_session_id()
     web_context = ""
     if payload["web_search"] and provider != "gemini" and payload["message"]:
         web_context = fetch_web_context(payload["message"])
@@ -885,7 +1078,8 @@ def chat_stream():
     def generate():
         started = time.perf_counter()
         full_chunks = []
-        yield f"data: {json.dumps({'type': 'meta', 'conversation_id': conv_id, 'provider': provider, 'model': model, 'title': make_title(payload['message'] or 'Image Query')})}\n\n"
+        actual_conv_id = conv_id
+        yield f"data: {json.dumps({'type': 'meta', 'conversation_id': actual_conv_id, 'provider': provider, 'model': model, 'title': make_title(payload['message'] or 'Image Query')})}\n\n"
         try:
             if provider == "gemini":
                 gen = iter_gemini_stream(
@@ -919,6 +1113,7 @@ def chat_stream():
 
             with app.app_context():
                 conv = save_turn(
+                    sid,
                     conv_id,
                     provider,
                     model,
@@ -927,8 +1122,9 @@ def chat_stream():
                     image_preview=payload["image_preview"],
                 )
                 title = conv.title
+                actual_conv_id = conv.id
 
-            yield f"data: {json.dumps({'type': 'done', 'text': final_text, 'elapsed_ms': elapsed_ms, 'conversation_id': conv_id, 'title': title})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'text': final_text, 'elapsed_ms': elapsed_ms, 'conversation_id': actual_conv_id, 'title': title})}\n\n"
 
         except Exception as err:
             traceback.print_exc()
@@ -944,18 +1140,21 @@ def chat_stream():
 
 @app.route("/chat", methods=["POST"])
 def chat():
+    limited = check_rate_limit("chat", limit=20, window_seconds=60)
+    if limited:
+        return limited
+
     payload = parse_chat_payload()
+    if payload["image_error"]:
+        return jsonify({"response": payload["image_error"], "error": payload["image_error"], "code": "validation_error"}), 400
     if not payload["message"] and not payload["image_bytes"]:
         return jsonify({"response": "Please enter a message.", "code": "validation_error"}), 400
 
     provider = payload["provider"]
     api_key = resolve_api_key(provider)
     if not api_key:
-        msg = (
-            f"No API key configured for {PROVIDERS[provider]['name']}. "
-            "Open API & Providers in the sidebar to enter your key."
-        )
-        return jsonify({"response": msg, "error": msg, "code": "auth_error"}), 401
+        msg = f"{PROVIDERS[provider]['name']} is not configured on the server."
+        return jsonify({"response": msg, "error": msg, "code": "auth_error"}), 503
 
     try:
         web_context = fetch_web_context(payload["message"]) if payload["web_search"] and provider != "gemini" else ""
@@ -986,8 +1185,9 @@ def chat():
                     payload["image_mime"],
                 )
             )
+        sid = get_or_create_session_id()
         result = clean_thinking("".join(chunks))
-        conv = save_turn(payload["conversation_id"], provider, payload["model"], payload["message"], result)
+        conv = save_turn(sid, payload["conversation_id"], provider, payload["model"], payload["message"], result)
         return jsonify({"response": result, "model": payload["model"], "conversation_id": conv.id})
     except Exception as err:
         msg, code, status = classify_error(err, provider)
@@ -1001,6 +1201,10 @@ def chat():
 
 @app.route("/predict", methods=["POST"])
 def predict():
+    limited = check_rate_limit("predict", limit=15, window_seconds=60)
+    if limited:
+        return limited
+
     file = request.files.get("image")
     if not file:
         return jsonify({"result": "No image uploaded.", "code": "validation_error"}), 400
@@ -1011,23 +1215,16 @@ def predict():
 
     api_key = resolve_api_key(provider)
     if not api_key:
-        msg = (
-            f"No API key configured for {PROVIDERS[provider]['name']}. "
-            "Open API & Providers in the sidebar to enter your key."
-        )
-        return jsonify({"result": msg, "error": msg, "code": "auth_error"}), 401
+        msg = f"{PROVIDERS[provider]['name']} is not configured on the server."
+        return jsonify({"result": msg, "error": msg, "code": "auth_error"}), 503
+
+    image_bytes, mime_type, image_error = validate_image_upload(file)
+    if image_error:
+        return jsonify({"result": image_error, "error": image_error, "code": "validation_error"}), 400
 
     mode = (request.form.get("mode") or "describe").strip()
-    custom_prompt = (request.form.get("custom_prompt") or "").strip()
+    custom_prompt = (request.form.get("custom_prompt") or "").strip()[:1000]
     model = (request.form.get("model") or PROVIDERS[provider]["default_vision_model"]).strip()
-
-    image_bytes = file.read()
-    if not image_bytes:
-        return jsonify({"result": "Uploaded image is empty.", "code": "validation_error"}), 400
-
-    mime_type = file.mimetype or "image/jpeg"
-    if not mime_type.startswith("image/"):
-        mime_type = "image/jpeg"
 
     prompt_map = {
         "describe": "Describe this image in clear, structured detail including subjects, setting, colors, lighting, and context.",
@@ -1070,8 +1267,9 @@ def predict():
                     image_mime=mime_type,
                 )
             )
+        sid = get_or_create_session_id()
         result = clean_thinking("".join(chunks))
-        db.session.add(Prediction(result=result))
+        db.session.add(Prediction(session_id=sid, result=result))
         db.session.commit()
         return jsonify({"result": result, "mode": mode, "model": model, "provider": provider})
     except Exception as err:
@@ -1086,12 +1284,20 @@ def predict():
 
 @app.route("/history", methods=["GET"])
 def history():
-    records = Prediction.query.order_by(Prediction.id.desc()).limit(30).all()
+    sid = read_session_id()
+    if not sid:
+        return jsonify([])
+    records = (
+        Prediction.query.filter_by(session_id=sid)
+        .order_by(Prediction.id.desc())
+        .limit(30)
+        .all()
+    )
     history_data = [
         {
             "id": r.id,
             "result": r.result or "",
-            "timestamp": r.timestamp.strftime("%d %b, %H:%M") if r.timestamp else "",
+            "timestamp": to_ist(r.timestamp).strftime("%d %b, %I:%M %p IST") if r.timestamp else "",
         }
         for r in records
         if (r.result or "").strip()
@@ -1101,7 +1307,10 @@ def history():
 
 @app.route("/history/<int:item_id>", methods=["DELETE"])
 def delete_history_item(item_id):
-    record = Prediction.query.get(item_id)
+    sid = read_session_id()
+    if not sid:
+        return jsonify({"ok": False, "error": "Record not found"}), 404
+    record = Prediction.query.filter_by(id=item_id, session_id=sid).first()
     if not record:
         return jsonify({"ok": False, "error": "Record not found"}), 404
     db.session.delete(record)
@@ -1111,8 +1320,11 @@ def delete_history_item(item_id):
 
 @app.route("/history", methods=["DELETE"])
 def clear_all_history():
-    Prediction.query.delete()
-    Chat.query.delete()
+    sid = read_session_id()
+    if not sid:
+        return jsonify({"ok": True})
+    Prediction.query.filter_by(session_id=sid).delete()
+    Chat.query.filter_by(session_id=sid).delete()
     db.session.commit()
     return jsonify({"ok": True})
 
@@ -1137,7 +1349,7 @@ def report():
     c.setFont("Helvetica-Bold", 15)
     c.drawString(margin, height - margin, title[:80])
     c.setFont("Helvetica", 9)
-    c.drawString(margin, height - margin - 16, f"Generated on {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+    c.drawString(margin, height - margin - 16, f"Generated on {datetime.now(IST_TZ).strftime('%Y-%m-%d %I:%M %p IST')}")
     c.line(margin, height - margin - 24, width - margin, height - margin - 24)
 
     y = height - margin - 48
