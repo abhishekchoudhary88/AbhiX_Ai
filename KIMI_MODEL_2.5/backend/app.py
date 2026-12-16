@@ -591,6 +591,14 @@ def home():
     return render_template("index.html")
 
 
+@app.route("/favicon.ico")
+def favicon():
+    return send_file(
+        os.path.join(BASE_DIR, "static", "favicon.svg"),
+        mimetype="image/svg+xml",
+    )
+
+
 @app.route("/api/status")
 def api_status():
     provider_status = {}
