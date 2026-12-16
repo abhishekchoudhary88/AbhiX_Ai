@@ -55,3 +55,13 @@
 
 4. **Open in browser:**
    Navigate to `http://127.0.0.1:5000`, click **Connect AI** (or **API & Providers**), paste your **Google Gemini** or **Groq** API key, test the connection, and start chatting!
+
+---
+
+## ☁️ Deploy
+
+- **Streamlit Community Cloud (`share.streamlit.io`):**
+  - Repository: `abhishekchoudhary88/AbhiX_Ai` · Branch: `main` · Main file: `streamlit_app.py`
+  - Add `GEMINI_API_KEY = "AIza..."` in **App Settings -> Secrets** (or paste your key in the sidebar).
+- **Render (`render.com` — Full 3D Flask UI):**
+  - Includes `render.yaml` (`gunicorn --chdir KIMI_MODEL_2.5/backend app:app --workers 2 --threads 4 --bind 0.0.0.0:$PORT`).
