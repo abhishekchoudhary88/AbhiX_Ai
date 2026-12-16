@@ -188,18 +188,30 @@ st.markdown(
 # ==================================
 
 
+def _clean_secret(val):
+    return str(val or "").strip().strip('"').strip("'").strip()
+
+
 def get_secret_or_env(provider_id):
     cfg = PROVIDERS[provider_id]
     candidates = [cfg["env_var"], *cfg.get("alt_env_vars", [])]
+    if provider_id == "gemini":
+        candidates.append("API_KEY")
+
     for name in candidates:
-        try:
-            if name in st.secrets and str(st.secrets[name]).strip():
-                return str(st.secrets[name]).strip()
-        except Exception:
-            pass
-        val = (os.environ.get(name) or "").strip()
-        if val:
-            return val
+        for key_try in (name, name.lower()):
+            try:
+                if key_try in st.secrets and _clean_secret(st.secrets[key_try]):
+                    return _clean_secret(st.secrets[key_try])
+                # Also check 1-level nested TOML sections (e.g., [gemini] api_key = "...")
+                for sec_val in st.secrets.values():
+                    if isinstance(sec_val, dict) and key_try in sec_val and _clean_secret(sec_val[key_try]):
+                        return _clean_secret(sec_val[key_try])
+            except Exception:
+                pass
+            val = _clean_secret(os.environ.get(key_try))
+            if val:
+                return val
     return ""
 
 

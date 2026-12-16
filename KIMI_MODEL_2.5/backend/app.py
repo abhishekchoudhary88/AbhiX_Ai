@@ -196,20 +196,27 @@ def update_env_var(key_name, value):
         os.environ[key_name] = value
 
 
+def clean_key(val):
+    return (val or "").strip().strip('"').strip("'").strip()
+
+
 def resolve_api_key(provider="gemini", override=None):
-    if override and override.strip():
-        return override.strip()
-    header_key = (request.headers.get("X-API-Key") or "").strip()
+    if override and clean_key(override):
+        return clean_key(override)
+    header_key = clean_key(request.headers.get("X-API-Key"))
     if header_key:
         return header_key
 
     load_dotenv(ENV_PATH, override=True)
     cfg = PROVIDERS.get(provider, PROVIDERS["gemini"])
     candidates = [cfg["env_var"], *cfg.get("alt_env_vars", [])]
+    if provider == "gemini":
+        candidates.append("API_KEY")
     for env_name in candidates:
-        val = (os.environ.get(env_name) or "").strip()
-        if val:
-            return val
+        for key_try in (env_name, env_name.lower()):
+            val = clean_key(os.environ.get(key_try))
+            if val:
+                return val
     return ""
 
 
