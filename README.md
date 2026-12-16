@@ -2,7 +2,7 @@
 
 **AbhiX AI (Neural Studio Pro)** is a full-featured, real-time streaming AI chatbot and multimodal vision workspace featuring an interactive **3D Neural Particle UI**, multi-provider LLM support, persistent conversation threads, voice typing, live web search grounding, and one-click PDF/TXT exports.
 
-🔗 **Repository:** [https://github.com/abhishekchoudhary88/Chatbot](https://github.com/abhishekchoudhary88/Chatbot)
+🔗 **Repository:** [https://github.com/abhishekchoudhary88/AbhiX_Ai](https://github.com/abhishekchoudhary88/AbhiX_Ai)
 
 ---
 
@@ -39,8 +39,8 @@
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/abhishekchoudhary88/Chatbot.git
-   cd Chatbot/KIMI_MODEL_2.5/backend
+   git clone https://github.com/abhishekchoudhary88/AbhiX_Ai.git
+   cd AbhiX_Ai/KIMI_MODEL_2.5/backend
    ```
 
 2. **Install dependencies:**
