@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Secrets & local config
+.env
+.env.*
+
+# Local SQLite database & generated reports
+**/instance/
+*.db
+*.sqlite
+*.sqlite3
+report.pdf
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
