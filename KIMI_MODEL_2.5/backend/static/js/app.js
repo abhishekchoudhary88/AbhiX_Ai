@@ -124,8 +124,7 @@
         historyModalChatBtn: document.getElementById("historyModalChatBtn"),
 
         toastContainer: document.getElementById("toastContainer"),
-        neuralBgCanvas: document.getElementById("neuralBgCanvas"),
-        heroCore3d: document.getElementById("heroCore3d"),
+        heroGreeting: document.getElementById("heroGreeting"),
         visionScanLaser: document.getElementById("visionScanLaser"),
     };
 
@@ -265,12 +264,12 @@
 
     const VIEW_META = {
         chat: {
-            title: "Chat Assistant",
-            subtitle: "Fast streaming AI · Ask anything in English, Hindi, or Hinglish",
+            title: "Chat",
+            subtitle: "Fast streaming answers in English, Hindi, or Hinglish",
         },
         vision: {
-            title: "Vision Studio Pro",
-            subtitle: "Analyze images, extract text (OCR), and inspect UIs",
+            title: "Vision Studio",
+            subtitle: "Analyze images, extract text (OCR), and review UIs",
         },
         history: {
             title: "Saved Outputs",
@@ -1080,12 +1079,10 @@
             return;
         }
 
-        items.forEach((item, idx) => {
+        items.forEach((item) => {
             const card = document.createElement("div");
             card.className = "history-card";
-            card.style.animationDelay = `${Math.min(idx * 35, 350)}ms`;
             card.onclick = () => openHistoryModal(item);
-            attachTilt3D(card, 6);
 
             const top = document.createElement("div");
             top.className = "history-card-top";
@@ -1320,156 +1317,31 @@
     }
 
     // =========================================
-    // 3D INTERACTIVE TILT & NEURAL ENGINE
+    // STUDIO POLISH (GREETING & SHORTCUTS)
     // =========================================
-    function attachTilt3D(card, maxTilt = 8) {
-        if (!card || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-        card.addEventListener("mousemove", (e) => {
-            const rect = card.getBoundingClientRect();
-            const px = (e.clientX - rect.left) / rect.width;
-            const py = (e.clientY - rect.top) / rect.height;
-            const rotY = (px - 0.5) * (maxTilt * 2);
-            const rotX = (0.5 - py) * (maxTilt * 2);
-            card.style.setProperty("--mx", `${(px * 100).toFixed(1)}%`);
-            card.style.setProperty("--my", `${(py * 100).toFixed(1)}%`);
-            card.style.transform = `perspective(900px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) translateY(-3px)`;
-        });
-        card.addEventListener("mouseleave", () => {
-            card.style.transform = "";
-        });
-    }
-
-    function init3DExperience() {
-        const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        document.querySelectorAll(".prompt-card").forEach((card) => attachTilt3D(card, 7));
-
-        if (!reduced && el.heroCore3d) {
-            document.addEventListener("mousemove", (e) => {
-                if (state.currentView !== "chat" || state.chatMessages.length > 0) return;
-                const cx = window.innerWidth / 2;
-                const cy = window.innerHeight / 2;
-                const dx = (e.clientX - cx) / cx;
-                const dy = (e.clientY - cy) / cy;
-                el.heroCore3d.style.transform = `perspective(800px) rotateY(${(dx * 16).toFixed(1)}deg) rotateX(${(-dy * 16).toFixed(1)}deg)`;
-            });
+    function initStudioPolish() {
+        if (el.heroGreeting) {
+            const hr = new Date().getHours();
+            const part = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
+            el.heroGreeting.textContent = `${part} — what are we working on?`;
         }
 
-        const canvas = el.neuralBgCanvas;
-        if (!canvas || reduced) return;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-
-        let width = 0;
-        let height = 0;
-        let mouseX = 0;
-        let mouseY = 0;
-
-        function resize() {
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            width = window.innerWidth;
-            height = window.innerHeight;
-            canvas.width = Math.floor(width * dpr);
-            canvas.height = Math.floor(height * dpr);
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        }
-        resize();
-        window.addEventListener("resize", resize);
-
-        window.addEventListener("mousemove", (e) => {
-            mouseX = (e.clientX / Math.max(width, 1) - 0.5) * 2;
-            mouseY = (e.clientY / Math.max(height, 1) - 0.5) * 2;
-        });
-
-        // 3D particle nodes in space [-1, 1] cube projected with perspective
-        const COUNT = 58;
-        const nodes = Array.from({ length: COUNT }, (_, i) => ({
-            x: (Math.random() - 0.5) * 1.9,
-            y: (Math.random() - 0.5) * 1.9,
-            z: Math.random() * 1.6 + 0.25,
-            vx: (Math.random() - 0.5) * 0.0009,
-            vy: (Math.random() - 0.5) * 0.0009,
-            vz: (Math.random() - 0.5) * 0.0008,
-            hue: i % 2 === 0 ? "34, 211, 238" : "139, 92, 246",
-        }));
-
-        let rotY = 0;
-        let rotX = 0;
-
-        function frame() {
-            ctx.clearRect(0, 0, width, height);
-            const isLight = document.body.classList.contains("light");
-            const cx = width / 2;
-            const cy = height / 2;
-            const scale = Math.min(width, height) * 0.65;
-
-            rotY += (mouseX * 0.22 - rotY) * 0.04 + 0.0012;
-            rotX += (mouseY * 0.16 - rotX) * 0.04;
-
-            const cosY = Math.cos(rotY);
-            const sinY = Math.sin(rotY);
-            const cosX = Math.cos(rotX);
-            const sinX = Math.sin(rotX);
-
-            const projected = [];
-
-            for (const p of nodes) {
-                p.x += p.vx;
-                p.y += p.vy;
-                p.z += p.vz;
-                if (p.x > 1 || p.x < -1) p.vx *= -1;
-                if (p.y > 1 || p.y < -1) p.vy *= -1;
-                if (p.z > 1.9 || p.z < 0.25) p.vz *= -1;
-
-                // Rotate around Y and X around center z=1.05
-                const dz = p.z - 1.05;
-                const x1 = p.x * cosY - dz * sinY;
-                const z1 = p.x * sinY + dz * cosY;
-                const y2 = p.y * cosX - z1 * sinX;
-                const z2 = p.y * sinX + z1 * cosX + 1.15;
-
-                const depth = Math.max(0.25, z2);
-                const factor = 1.15 / depth;
-                const sx = cx + x1 * scale * factor;
-                const sy = cy + y2 * scale * factor;
-                const radius = Math.max(1.1, 2.8 * factor);
-                const alpha = Math.min(0.85, Math.max(0.15, (1.9 - depth) * 0.55));
-
-                projected.push({ sx, sy, radius, alpha, hue: p.hue });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") {
+                if (el.settingsModal.classList.contains("open")) closeSettings();
+                if (el.historyModal.classList.contains("open")) closeHistoryModal();
+                return;
             }
-
-            // Neural links between close 3D nodes
-            const maxDist = Math.min(width, height) * 0.16;
-            for (let i = 0; i < projected.length; i++) {
-                const a = projected[i];
-                for (let j = i + 1; j < projected.length; j++) {
-                    const b = projected[j];
-                    const dx = a.sx - b.sx;
-                    const dy = a.sy - b.sy;
-                    const dist = Math.hypot(dx, dy);
-                    if (dist < maxDist) {
-                        const lineAlpha = (1 - dist / maxDist) * (isLight ? 0.16 : 0.22);
-                        ctx.strokeStyle = `rgba(99, 102, 241, ${lineAlpha.toFixed(3)})`;
-                        ctx.lineWidth = 1;
-                        ctx.beginPath();
-                        ctx.moveTo(a.sx, a.sy);
-                        ctx.lineTo(b.sx, b.sy);
-                        ctx.stroke();
+            if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                const tag = document.activeElement?.tagName;
+                if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+                    if (state.currentView === "chat") {
+                        e.preventDefault();
+                        el.messageInput.focus();
                     }
                 }
             }
-
-            // Glowing particles
-            for (const pt of projected) {
-                ctx.fillStyle = `rgba(${pt.hue}, ${(pt.alpha * (isLight ? 0.65 : 0.9)).toFixed(3)})`;
-                ctx.beginPath();
-                ctx.arc(pt.sx, pt.sy, pt.radius, 0, Math.PI * 2);
-                ctx.fill();
-            }
-
-            requestAnimationFrame(frame);
-        }
-
-        requestAnimationFrame(frame);
+        });
     }
 
     // =========================================
@@ -1477,7 +1349,7 @@
     // =========================================
     initTheme();
     bindEvents();
-    init3DExperience();
+    initStudioPolish();
     refreshApiStatus();
     loadConversations();
     loadHistoryCountOnly();
