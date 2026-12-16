@@ -349,6 +349,13 @@ def classify_error(err, provider="gemini"):
             "rate_limit",
             429,
         )
+    if "503" in msg or "unavailable" in lower or "high demand" in lower or "overloaded" in lower:
+        return (
+            "The selected AI model is temporarily overloaded due to high demand (503). "
+            "Please retry in a few seconds, pick another Gemini model from the top dropdown, or switch to Groq.",
+            "overloaded",
+            503,
+        )
     if isinstance(err, APIConnectionError) or "connection" in lower or "timeout" in lower:
         return (
             "Could not reach the AI provider endpoint. Check your internet connection and try again.",
@@ -504,36 +511,56 @@ def iter_gemini_stream(api_key, model, system_prompt, history, user_message, ima
         cfg = genai_types.GenerateContentConfig(**kw)
         return client.models.generate_content_stream(model=target_model, contents=contents, config=cfg)
 
-    try:
-        for chunk in run_stream(model, web_search):
-            if getattr(chunk, "text", None):
-                yield chunk.text
-    except Exception as err:
-        err_str = str(err)
-        # If requested model is deprecated/not found (404), fall back to gemini-3.5-flash-lite or live listed model
-        if "404" in err_str or "NOT_FOUND" in err_str:
-            live_models = fetch_live_gemini_models(api_key)
-            fallback_model = live_models[0]["id"] if live_models else "gemini-3.5-flash-lite"
-            if fallback_model != model:
-                try:
-                    for chunk in run_stream(fallback_model, web_search):
-                        if getattr(chunk, "text", None):
-                            yield chunk.text
-                    return
-                except Exception:
-                    if web_search:
-                        for chunk in run_stream(fallback_model, False):
-                            if getattr(chunk, "text", None):
-                                yield chunk.text
-                        return
-                    raise
-        # Retry once without Google Search tool if the model/key doesn't allow grounding
-        if web_search:
-            for chunk in run_stream(model, False):
+    def stream_with_search_fallback(target_model):
+        try:
+            yielded = False
+            for chunk in run_stream(target_model, web_search):
                 if getattr(chunk, "text", None):
+                    yielded = True
                     yield chunk.text
-        else:
-            raise
+        except Exception:
+            if web_search and not yielded:
+                for chunk in run_stream(target_model, False):
+                    if getattr(chunk, "text", None):
+                        yield chunk.text
+            else:
+                raise
+
+    # Try requested model first; on 503 high-demand or 404 not-found before any output, auto-retry & fallback
+    candidates = [model]
+    last_err = None
+    for idx in range(4):
+        target = candidates[idx] if idx < len(candidates) else None
+        if not target:
+            break
+        yielded_any = False
+        try:
+            for text_part in stream_with_search_fallback(target):
+                yielded_any = True
+                yield text_part
+            return
+        except Exception as err:
+            last_err = err
+            if yielded_any:
+                raise
+            err_str = str(err)
+            is_transient = "503" in err_str or "UNAVAILABLE" in err_str or "404" in err_str or "NOT_FOUND" in err_str
+            if not is_transient:
+                raise
+
+            # Populate alternate live models once on 503/404
+            if len(candidates) == 1:
+                live_ids = [m["id"] for m in fetch_live_gemini_models(api_key) if m["id"] != model]
+                for alt in live_ids[:2]:
+                    if alt not in candidates:
+                        candidates.append(alt)
+                # Also allow one quick retry on the original model if no alternate exists
+                if len(candidates) == 1 and ("503" in err_str or "UNAVAILABLE" in err_str):
+                    candidates.append(model)
+            time.sleep(0.6)
+
+    if last_err:
+        raise last_err
 
 
 def iter_openai_compat_stream(provider, api_key, model, system_prompt, history, user_message, image_bytes=None, image_mime=None):
