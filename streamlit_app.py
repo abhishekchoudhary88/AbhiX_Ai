@@ -34,7 +34,7 @@ PROVIDERS = {
     "gemini": {
         "name": "Google Gemini",
         "env_var": "GEMINI_API_KEY",
-        "alt_env_vars": ["GOOGLE_API_KEY"],
+        "alt_env_vars": ["GOOGLE_API_KEY", "GEMINI"],
         "models": ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"],
         "key_url": "https://aistudio.google.com/apikey",
         "placeholder": "AIza...",

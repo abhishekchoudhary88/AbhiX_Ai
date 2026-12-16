@@ -42,7 +42,7 @@ PROVIDERS = {
     "gemini": {
         "name": "Google Gemini",
         "env_var": "GEMINI_API_KEY",
-        "alt_env_vars": ["GOOGLE_API_KEY"],
+        "alt_env_vars": ["GOOGLE_API_KEY", "GEMINI"],
         "models": [
             {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite (Fast & Multimodal)", "vision": True},
         ],
